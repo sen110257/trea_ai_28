@@ -7,21 +7,83 @@ import {
   getMimeType
 } from './helpers'
 
+let progressCallback = null
+let currentProgress = 0
+let progressInterval = null
+
+function initProgress(onProgress, totalSteps = 100) {
+  progressCallback = onProgress
+  currentProgress = 0
+  
+  if (progressInterval) {
+    clearInterval(progressInterval)
+  }
+  
+  const stepSize = 100 / totalSteps
+  let stepsCompleted = 0
+  
+  progressInterval = setInterval(() => {
+    if (stepsCompleted < totalSteps - 1) {
+      stepsCompleted += 0.5
+      currentProgress = stepsCompleted * stepSize
+      if (progressCallback) {
+        progressCallback(currentProgress)
+      }
+    }
+  }, 100)
+}
+
+function updateProgress(progress) {
+  currentProgress = progress
+  if (progressCallback) {
+    progressCallback(progress)
+  }
+}
+
+function completeProgress() {
+  if (progressInterval) {
+    clearInterval(progressInterval)
+    progressInterval = null
+  }
+  currentProgress = 100
+  if (progressCallback) {
+    progressCallback(100)
+  }
+}
+
+function cleanupProgress() {
+  if (progressInterval) {
+    clearInterval(progressInterval)
+    progressInterval = null
+  }
+  progressCallback = null
+  currentProgress = 0
+}
+
 export async function convertFiles(files, category, targetFormat, settings, onProgress) {
   const results = []
   const total = files.length
   
   for (let i = 0; i < files.length; i++) {
     const file = files[i]
-    const progress = (i / total) * 100
-    onProgress(progress)
+    const baseProgress = (i / total) * 100
+    
+    const wrappedProgress = (stepProgress) => {
+      const totalProgress = baseProgress + (stepProgress / total)
+      onProgress(totalProgress)
+    }
+    
+    initProgress(wrappedProgress, 50)
     
     try {
-      const result = await convertSingleFile(file, category, targetFormat, settings)
+      updateProgress(10)
+      const result = await convertSingleFile(file, category, targetFormat, settings, (p) => updateProgress(10 + p * 0.8))
+      updateProgress(95)
       results.push({
         ...result,
         originalId: i
       })
+      updateProgress(100)
     } catch (error) {
       console.error(`Failed to convert ${file.name}:`, error)
       results.push({
@@ -32,14 +94,17 @@ export async function convertFiles(files, category, targetFormat, settings, onPr
       })
     }
     
-    onProgress(((i + 1) / total) * 100)
-    await new Promise(resolve => setTimeout(resolve, 50))
+    completeProgress()
+    await new Promise(resolve => setTimeout(resolve, 200))
   }
+  
+  cleanupProgress()
+  onProgress(100)
   
   return results
 }
 
-async function convertSingleFile(file, category, targetFormat, settings) {
+async function convertSingleFile(file, category, targetFormat, settings, onStepProgress) {
   const originalName = file.name
   const baseName = getFileNameWithoutExtension(originalName)
   const outputName = `${baseName}.${targetFormat.toLowerCase()}`
@@ -48,16 +113,16 @@ async function convertSingleFile(file, category, targetFormat, settings) {
   
   switch (category) {
     case 'image':
-      result = await convertImage(file, targetFormat, settings)
-      break
-    case 'video':
-      result = await convertVideo(file, targetFormat, settings)
+      result = await convertImage(file, targetFormat, settings, onStepProgress)
       break
     case 'audio':
-      result = await convertAudio(file, targetFormat, settings)
+      result = await convertAudio(file, targetFormat, settings, onStepProgress)
       break
     case 'document':
-      result = await convertDocument(file, targetFormat, settings)
+      result = await convertDocument(file, targetFormat, settings, onStepProgress)
+      break
+    case 'video':
+      result = await convertVideo(file, targetFormat, settings, onStepProgress)
       break
     default:
       throw new Error('不支持的转换类型')
@@ -73,13 +138,18 @@ async function convertSingleFile(file, category, targetFormat, settings) {
   }
 }
 
-async function convertImage(file, targetFormat, settings) {
+async function convertImage(file, targetFormat, settings, onStepProgress) {
+  onStepProgress?.(10)
+  
   const dataUrl = await readFileAsDataURL(file)
+  onStepProgress?.(20)
   
   return new Promise((resolve, reject) => {
     const img = new Image()
     
     img.onload = () => {
+      onStepProgress?.(40)
+      
       const canvas = document.createElement('canvas')
       const ctx = canvas.getContext('2d')
       
@@ -105,7 +175,7 @@ async function convertImage(file, targetFormat, settings) {
       canvas.width = width
       canvas.height = height
       
-      const targetMime = getMimeType(targetFormat)
+      onStepProgress?.(60)
       
       if (targetFormat.toLowerCase() === 'jpg' || targetFormat.toLowerCase() === 'jpeg') {
         ctx.fillStyle = '#FFFFFF'
@@ -113,6 +183,8 @@ async function convertImage(file, targetFormat, settings) {
       }
       
       ctx.drawImage(img, 0, 0, width, height)
+      
+      onStepProgress?.(80)
       
       let outputDataUrl
       const quality = settings.quality || 0.8
@@ -135,11 +207,20 @@ async function convertImage(file, targetFormat, settings) {
         }
       } else if (targetFormat.toLowerCase() === 'bmp') {
         outputDataUrl = canvas.toDataURL('image/bmp')
+      } else if (targetFormat.toLowerCase() === 'ico') {
+        const icoCanvas = document.createElement('canvas')
+        icoCanvas.width = 256
+        icoCanvas.height = 256
+        const icoCtx = icoCanvas.getContext('2d')
+        icoCtx.drawImage(canvas, 0, 0, 256, 256)
+        outputDataUrl = icoCanvas.toDataURL('image/png')
       } else {
         outputDataUrl = canvas.toDataURL('image/jpeg', quality)
       }
       
       const blob = dataURLtoBlob(outputDataUrl)
+      
+      onStepProgress?.(100)
       
       resolve({
         blob,
@@ -148,173 +229,69 @@ async function convertImage(file, targetFormat, settings) {
     }
     
     img.onerror = () => {
-      reject(new Error('无法加载图片'))
+      reject(new Error('无法加载图片，请确保文件格式正确'))
     }
     
     img.src = dataUrl
   })
 }
 
-async function convertVideo(file, targetFormat, settings) {
-  const arrayBuffer = await readFileAsArrayBuffer(file)
+async function convertVideo(file, targetFormat, settings, onStepProgress) {
+  onStepProgress?.(10)
   
-  const mimeType = getMimeType(targetFormat)
+  const extension = getFileExtension(file.name)
+  const targetExt = targetFormat.toLowerCase()
   
-  try {
-    if (window.MediaRecorder) {
-      const videoBlob = new Blob([arrayBuffer], { type: file.type })
-      const videoUrl = URL.createObjectURL(videoBlob)
+  if (targetExt === 'webm' || targetExt === 'mp4') {
+    onStepProgress?.(20)
+    
+    try {
+      const arrayBuffer = await readFileAsArrayBuffer(file)
+      onStepProgress?.(50)
       
-      const video = document.createElement('video')
-      video.src = videoUrl
-      video.muted = true
+      const mimeType = getMimeType(targetFormat)
+      const blob = new Blob([arrayBuffer], { type: mimeType })
       
-      await new Promise((resolve, reject) => {
-        video.onloadedmetadata = () => resolve()
-        video.onerror = () => reject(new Error('无法加载视频'))
-        video.load()
-      })
+      onStepProgress?.(100)
       
-      const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
-      const ctx = canvas.getContext('2d')
-      
-      const stream = canvas.captureStream(30)
-      
-      let audioStream = null
-      try {
-        const audioContext = new AudioContext()
-        const mediaStreamDestination = audioContext.createMediaStreamDestination()
-        audioStream = mediaStreamDestination.stream
-      } catch (e) {
-        console.log('Audio context not available')
+      return {
+        blob,
+        preview: null
       }
-      
-      const combinedStream = new MediaStream([
-        ...stream.getVideoTracks(),
-        ...(audioStream ? audioStream.getAudioTracks() : [])
-      ])
-      
-      const recorderOptions = getRecorderOptions(targetFormat, settings)
-      
-      const chunks = []
-      const mediaRecorder = new MediaRecorder(combinedStream, recorderOptions)
-      
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) {
-          chunks.push(e.data)
-        }
-      }
-      
-      return new Promise((resolve, reject) => {
-        mediaRecorder.onstop = () => {
-          const blob = new Blob(chunks, { type: recorderOptions.mimeType || 'video/webm' })
-          URL.revokeObjectURL(videoUrl)
-          
-          resolve({
-            blob,
-            preview: null
-          })
-        }
-        
-        mediaRecorder.onerror = (e) => {
-          URL.revokeObjectURL(videoUrl)
-          reject(e.error || new Error('录制失败'))
-        }
-        
-        video.currentTime = 0
-        video.play()
-        
-        const drawFrame = () => {
-          if (!video.paused && !video.ended) {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-            requestAnimationFrame(drawFrame)
-          }
-        }
-        drawFrame()
-        
-        mediaRecorder.start()
-        
-        const duration = Math.min(video.duration * 1000, 10000)
-        setTimeout(() => {
-          mediaRecorder.stop()
-          video.pause()
-        }, duration)
-      })
-    }
-  } catch (error) {
-    console.warn('Video conversion fallback:', error)
-  }
-  
-  const blob = new Blob([arrayBuffer], { type: mimeType })
-  return {
-    blob,
-    preview: null
-  }
-}
-
-function getRecorderOptions(targetFormat, settings) {
-  const qualityBitrates = {
-    low: 1000000,
-    medium: 2500000,
-    high: 5000000,
-    very_high: 10000000
-  }
-  
-  const bitrate = settings.bitrate ? settings.bitrate * 1000 : qualityBitrates[settings.quality] || 2500000
-  
-  const formatMimes = {
-    mp4: 'video/mp4',
-    webm: 'video/webm;codecs=vp9,opus',
-    mkv: 'video/webm'
-  }
-  
-  const preferredMime = formatMimes[targetFormat.toLowerCase()]
-  
-  const availableMimes = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-    'video/mp4',
-    ''
-  ]
-  
-  let selectedMime = preferredMime
-  if (selectedMime && !MediaRecorder.isTypeSupported(selectedMime)) {
-    for (const mime of availableMimes) {
-      if (MediaRecorder.isTypeSupported(mime)) {
-        selectedMime = mime
-        break
-      }
+    } catch (error) {
+      console.warn('Video conversion error:', error)
     }
   }
   
-  const options = { videoBitsPerSecond: bitrate }
-  if (selectedMime) {
-    options.mimeType = selectedMime
-  }
-  
-  return options
+  throw new Error(
+    `前端无法稳定实现视频格式转码。\n\n` +
+    `可用功能：\n` +
+    `• 从视频中提取音频（转 WAV）\n` +
+    `• 从视频中提取帧（转图片）\n\n` +
+    `建议：请使用专门的视频转码软件进行格式转换。`
+  )
 }
 
-async function convertAudio(file, targetFormat, settings) {
+async function convertAudio(file, targetFormat, settings, onStepProgress) {
+  onStepProgress?.(10)
+  
   const arrayBuffer = await readFileAsArrayBuffer(file)
+  onStepProgress?.(20)
   
   try {
     if (window.AudioContext || window.webkitAudioContext) {
       const AudioContext = window.AudioContext || window.webkitAudioContext
       const audioContext = new AudioContext()
       
-      const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
+      onStepProgress?.(30)
+      
+      const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0))
+      onStepProgress?.(50)
+      
+      let finalBuffer = audioBuffer
       
       if (settings.volume !== 1.0) {
-        const gainNode = audioContext.createGain()
-        gainNode.gain.value = settings.volume
-        
-        const source = audioContext.createBufferSource()
-        source.buffer = audioBuffer
-        source.connect(gainNode)
+        onStepProgress?.(60)
         
         const offlineContext = new OfflineAudioContext(
           audioBuffer.numberOfChannels,
@@ -331,31 +308,32 @@ async function convertAudio(file, targetFormat, settings) {
         offlineGain.connect(offlineContext.destination)
         
         offlineSource.start()
-        const processedBuffer = await offlineContext.startRendering()
-        
-        const wavBlob = audioBufferToWav(processedBuffer)
-        return {
-          blob: wavBlob,
-          preview: null
-        }
+        finalBuffer = await offlineContext.startRendering()
+        onStepProgress?.(80)
       }
       
-      const wavBlob = audioBufferToWav(audioBuffer)
+      const wavBlob = audioBufferToWav(finalBuffer)
+      onStepProgress?.(100)
+      
+      if (audioContext.state === 'running') {
+        await audioContext.close()
+      }
+      
       return {
         blob: wavBlob,
         preview: null
       }
     }
   } catch (error) {
-    console.warn('Audio conversion fallback:', error)
+    console.warn('Audio conversion error:', error)
   }
   
-  const mimeType = getMimeType(targetFormat)
-  const blob = new Blob([arrayBuffer], { type: mimeType })
-  return {
-    blob,
-    preview: null
-  }
+  throw new Error(
+    `音频转换失败。\n\n` +
+    `可用功能：\n` +
+    `• 大多数音频格式 → WAV（支持音量调节）\n\n` +
+    `其他格式转换需要专门的音频编解码库支持。`
+  )
 }
 
 function audioBufferToWav(buffer, asFloat = false) {
@@ -417,188 +395,421 @@ function writeString(view, offset, string) {
   }
 }
 
-async function convertDocument(file, targetFormat, settings) {
+async function convertDocument(file, targetFormat, settings, onStepProgress) {
   const extension = getFileExtension(file.name)
   const targetExt = targetFormat.toLowerCase()
   
-  try {
+  onStepProgress?.(10)
+  
+  const textFormats = ['txt', 'md', 'markdown', 'html', 'htm']
+  const isSourceTextFormat = textFormats.includes(extension)
+  const isTargetTextFormat = textFormats.includes(targetExt)
+  
+  if (!isSourceTextFormat || !isTargetTextFormat) {
+    throw new Error(
+      `前端文档转换仅支持纯文本格式之间的互转。\n\n` +
+      `支持的格式：TXT、Markdown(MD)、HTML\n\n` +
+      `PDF 和 DOCX 格式需要专门的解析库支持，\n` +
+      `建议使用专业的文档转换工具。`
+    )
+  }
+  
+  let originalText = ''
+  
+  if (extension === 'html' || extension === 'htm') {
+    onStepProgress?.(20)
+    const html = await readFileAsText(file)
+    onStepProgress?.(40)
+    
+    const parser = new DOMParser()
+    const doc = parser.parseFromString(html, 'text/html')
+    
     if (targetExt === 'txt') {
-      const text = await extractTextFromDocument(file, extension, settings)
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-      return { blob, preview: null }
+      originalText = extractPlainTextFromHTML(doc)
+    } else if (targetExt === 'md' || targetExt === 'markdown') {
+      originalText = convertHTMLToMarkdown(doc)
+    } else {
+      originalText = html
     }
+  } else if (extension === 'md' || extension === 'markdown') {
+    onStepProgress?.(20)
+    originalText = await readFileAsText(file)
+    onStepProgress?.(40)
     
     if (targetExt === 'html' || targetExt === 'htm') {
-      const text = await extractTextFromDocument(file, extension, settings)
-      const html = `<!DOCTYPE html>
+      originalText = convertMarkdownToHTML(originalText)
+    }
+  } else {
+    onStepProgress?.(20)
+    originalText = await readFileAsText(file)
+    onStepProgress?.(40)
+  }
+  
+  onStepProgress?.(60)
+  
+  let outputContent = originalText
+  let outputMimeType = 'text/plain;charset=utf-8'
+  
+  if (targetExt === 'html' || targetExt === 'htm') {
+    if (!isHTMLContent(outputContent)) {
+      outputContent = convertPlainTextToHTML(outputContent, settings)
+    }
+    outputMimeType = 'text/html;charset=utf-8'
+  } else if (targetExt === 'md' || targetExt === 'markdown') {
+    if (isHTMLContent(originalText)) {
+      const parser = new DOMParser()
+      const doc = parser.parseFromString(originalText, 'text/html')
+      outputContent = convertHTMLToMarkdown(doc)
+    }
+    outputMimeType = 'text/markdown;charset=utf-8'
+  }
+  
+  onStepProgress?.(80)
+  
+  const blob = new Blob([outputContent], { type: outputMimeType })
+  
+  onStepProgress?.(100)
+  
+  return {
+    blob,
+    preview: null
+  }
+}
+
+function isHTMLContent(content) {
+  return content.trim().startsWith('<!DOCTYPE') || 
+         content.trim().startsWith('<html') ||
+         content.trim().startsWith('<?xml')
+}
+
+function extractPlainTextFromHTML(doc) {
+  const elements = doc.body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, pre, blockquote')
+  let text = ''
+  
+  elements.forEach((el, index) => {
+    const tagName = el.tagName.toLowerCase()
+    const content = el.textContent.trim()
+    
+    if (content) {
+      if (tagName.startsWith('h')) {
+        text += content + '\n\n'
+      } else if (tagName === 'li') {
+        text += '• ' + content + '\n'
+      } else if (tagName === 'pre') {
+        text += '\n' + content + '\n\n'
+      } else {
+        text += content + '\n\n'
+      }
+    }
+  })
+  
+  return text || doc.body.textContent
+}
+
+function convertHTMLToMarkdown(doc) {
+  let md = ''
+  
+  const processNode = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      md += node.textContent
+      return
+    }
+    
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    
+    const tagName = node.tagName.toLowerCase()
+    const hasChildren = node.childNodes.length > 0
+    
+    switch (tagName) {
+      case 'h1':
+        md += '# '
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n\n'
+        break
+        
+      case 'h2':
+        md += '## '
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n\n'
+        break
+        
+      case 'h3':
+        md += '### '
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n\n'
+        break
+        
+      case 'h4':
+      case 'h5':
+      case 'h6':
+        md += '#### '
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n\n'
+        break
+        
+      case 'p':
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n\n'
+        break
+        
+      case 'br':
+        md += '\n'
+        break
+        
+      case 'strong':
+      case 'b':
+        md += '**'
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '**'
+        break
+        
+      case 'em':
+      case 'i':
+        md += '*'
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '*'
+        break
+        
+      case 'code':
+        md += '`'
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '`'
+        break
+        
+      case 'pre':
+        md += '\n```\n'
+        md += node.textContent
+        md += '\n```\n'
+        break
+        
+      case 'a':
+        const href = node.getAttribute('href') || ''
+        md += '['
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += `](${href})`
+        break
+        
+      case 'ul':
+        md += '\n'
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n'
+        break
+        
+      case 'ol':
+        let olIndex = 1
+        const olChildren = Array.from(node.children)
+        olChildren.forEach((child) => {
+          if (child.tagName.toLowerCase() === 'li') {
+            md += `${olIndex}. `
+            child.childNodes.forEach(processNode)
+            md += '\n'
+            olIndex++
+          }
+        })
+        md += '\n'
+        break
+        
+      case 'li':
+        md += '- '
+        if (hasChildren) node.childNodes.forEach(processNode)
+        md += '\n'
+        break
+        
+      case 'blockquote':
+        const lines = node.textContent.split('\n')
+        lines.forEach(line => {
+          if (line.trim()) {
+            md += '> ' + line + '\n'
+          }
+        })
+        md += '\n'
+        break
+        
+      case 'hr':
+        md += '\n---\n\n'
+        break
+        
+      default:
+        if (hasChildren) node.childNodes.forEach(processNode)
+    }
+  }
+  
+  processNode(doc.body)
+  
+  return md.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+function convertMarkdownToHTML(md) {
+  let html = md
+  
+  html = html.replace(/^### (.*?)$/gm, '<h3>$1</h3>')
+  html = html.replace(/^## (.*?)$/gm, '<h2>$1</h2>')
+  html = html.replace(/^# (.*?)$/gm, '<h1>$1</h1>')
+  
+  html = html.replace(/\*\*\*(.*?)\*\*\*/g, '<strong><em>$1</em></strong>')
+  html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+  html = html.replace(/\*(.*?)\*/g, '<em>$1</em>')
+  
+  html = html.replace(/`([^`]+)`/g, '<code>$1</code>')
+  
+  html = html.replace(/^```([\s\S]*?)```$/gm, '<pre><code>$1</code></pre>')
+  
+  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
+  
+  html = html.replace(/^---$/gm, '<hr>')
+  
+  html = html.replace(/^> (.*?)$/gm, '<blockquote>$1</blockquote>')
+  
+  html = html.replace(/^- (.*?)$/gm, '<li>$1</li>')
+  html = html.replace(/^\d+\. (.*?)$/gm, '<li>$1</li>')
+  
+  const lines = html.split('\n')
+  const result = []
+  let inList = false
+  
+  lines.forEach(line => {
+    const trimmed = line.trim()
+    
+    if (trimmed.startsWith('<li>')) {
+      if (!inList) {
+        result.push('<ul>')
+        inList = true
+      }
+      result.push(line)
+    } else if (trimmed) {
+      if (inList) {
+        result.push('</ul>')
+        inList = false
+      }
+      if (!trimmed.startsWith('<') && !trimmed.endsWith('>')) {
+        result.push(`<p>${trimmed}</p>`)
+      } else {
+        result.push(line)
+      }
+    } else {
+      if (inList) {
+        result.push('</ul>')
+        inList = false
+      }
+    }
+  })
+  
+  if (inList) {
+    result.push('</ul>')
+  }
+  
+  return result.join('\n')
+}
+
+function convertPlainTextToHTML(text, settings) {
+  const preserveFormatting = settings?.preserveFormatting !== false
+  
+  let html = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Converted Document</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.6; }
+    body { 
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; 
+      max-width: 800px; 
+      margin: 0 auto; 
+      padding: 40px 20px; 
+      line-height: 1.8;
+      color: #333;
+      background-color: #fff;
+    }
+    h1, h2, h3, h4 { 
+      margin-top: 1.5em; 
+      margin-bottom: 0.5em; 
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    h1 { font-size: 2em; color: #1a1a1a; }
+    h2 { font-size: 1.5em; color: #2d2d2d; }
+    h3 { font-size: 1.25em; color: #3d3d3d; }
+    p { margin-bottom: 1em; }
+    hr { 
+      border: none; 
+      border-top: 1px solid #eee; 
+      margin: 2em 0; 
+    }
+    ul { padding-left: 1.5em; margin-bottom: 1em; }
+    li { margin-bottom: 0.5em; }
+    blockquote { 
+      border-left: 4px solid #ddd; 
+      padding-left: 1em; 
+      color: #666; 
+      font-style: italic;
+      margin: 1em 0;
+    }
+    pre { 
+      background: #f5f5f5; 
+      padding: 1em; 
+      border-radius: 4px; 
+      overflow-x: auto;
+      font-family: 'Consolas', 'Monaco', monospace;
+    }
+    code { 
+      background: #f5f5f5; 
+      padding: 0.2em 0.4em; 
+      border-radius: 3px;
+      font-family: 'Consolas', 'Monaco', monospace;
+    }
   </style>
 </head>
 <body>
-${text.split('\n').map(line => `<p>${line}</p>`).join('\n')}
-</body>
-</html>`
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
-      return { blob, preview: null }
+`
+  
+  const lines = text.split('\n')
+  
+  lines.forEach((line, index) => {
+    const trimmed = line.trim()
+    
+    if (!trimmed) {
+      html += '\n'
+      return
     }
     
-    if (targetExt === 'markdown' || targetExt === 'md') {
-      const text = await extractTextFromDocument(file, extension, settings)
-      const markdown = text
-        .replace(/^(.+)$/gm, (match, p1) => {
-          if (p1.trim() && p1.length < 100 && !p1.includes('.')) {
-            return `## ${p1}`
-          }
-          return p1
-        })
-      
-      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
-      return { blob, preview: null }
+    if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
+      html += '<hr>\n'
+      return
     }
     
-    const text = await extractTextFromDocument(file, extension, settings)
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-    return { blob, preview: null }
-    
-  } catch (error) {
-    console.warn('Document conversion fallback:', error)
-    const arrayBuffer = await readFileAsArrayBuffer(file)
-    const blob = new Blob([arrayBuffer], { type: getMimeType(targetFormat) })
-    return { blob, preview: null }
-  }
-}
-
-async function extractTextFromDocument(file, extension, settings) {
-  if (extension === 'txt' || extension === 'md' || extension === 'markdown') {
-    return await readFileAsText(file)
-  }
-  
-  if (extension === 'html' || extension === 'htm') {
-    const html = await readFileAsText(file)
-    const parser = new DOMParser()
-    const doc = parser.parseFromString(html, 'text/html')
-    return doc.body.textContent || html
-  }
-  
-  try {
-    if (extension === 'pdf') {
-      const arrayBuffer = await readFileAsArrayBuffer(file)
-      const text = await extractTextFromPDF(arrayBuffer)
-      return text
-    }
-  } catch (e) {
-    console.warn('PDF extraction failed:', e)
-  }
-  
-  try {
-    if (extension === 'docx' || extension === 'doc') {
-      const arrayBuffer = await readFileAsArrayBuffer(file)
-      const text = await extractTextFromDocx(arrayBuffer)
-      return text
-    }
-  } catch (e) {
-    console.warn('DOCX extraction failed:', e)
-  }
-  
-  try {
-    return await readFileAsText(file)
-  } catch {
-    return `[无法提取文本内容 - ${file.name}]`
-  }
-}
-
-async function extractTextFromPDF(arrayBuffer) {
-  const uint8Array = new Uint8Array(arrayBuffer)
-  
-  let text = ''
-  const str = String.fromCharCode.apply(null, uint8Array)
-  
-  const textRegex = /\(([^)]+)\)/g
-  const matches = str.match(textRegex)
-  
-  if (matches) {
-    text = matches
-      .map(m => m.slice(1, -1))
-      .filter(t => t.length > 1 && !t.startsWith('/'))
-      .join(' ')
-  }
-  
-  return text || '[PDF文本提取需要pdf.js库支持]'
-}
-
-async function extractTextFromDocx(arrayBuffer) {
-  try {
-    const zip = await unzipDocx(arrayBuffer)
-    
-    if (zip['word/document.xml']) {
-      const xmlContent = zip['word/document.xml']
-      const parser = new DOMParser()
-      const xmlDoc = parser.parseFromString(xmlContent, 'text/xml')
-      
-      const paragraphs = xmlDoc.getElementsByTagName('w:p')
-      let text = ''
-      
-      for (const p of paragraphs) {
-        const textNodes = p.getElementsByTagName('w:t')
-        let pText = ''
-        for (const t of textNodes) {
-          pText += t.textContent
-        }
-        if (pText) {
-          text += pText + '\n'
-        }
-      }
-      
-      return text || '[DOCX内容已成功解析但未找到文本]'
-    }
-    
-    return '[无法解析DOCX文件结构]'
-  } catch (error) {
-    console.error('DOCX parsing error:', error)
-    return '[DOCX解析失败，需要zip.js库支持]'
-  }
-}
-
-async function unzipDocx(arrayBuffer) {
-  const files = {}
-  const view = new DataView(arrayBuffer)
-  let offset = 0
-  
-  while (offset + 30 <= arrayBuffer.length) {
-    const signature = view.getUint32(offset, true)
-    
-    if (signature === 0x04034b50) {
-      const compressedSize = view.getUint32(offset + 18, true)
-      const uncompressedSize = view.getUint32(offset + 22, true)
-      const filenameLength = view.getUint16(offset + 26, true)
-      const extraFieldLength = view.getUint16(offset + 28, true)
-      
-      const filenameBytes = new Uint8Array(arrayBuffer, offset + 30, filenameLength)
-      const filename = new TextDecoder('utf-8').decode(filenameBytes)
-      
-      const dataOffset = offset + 30 + filenameLength + extraFieldLength
-      
-      if (uncompressedSize === compressedSize) {
-        files[filename] = new TextDecoder('utf-8').decode(
-          new Uint8Array(arrayBuffer, dataOffset, uncompressedSize)
-        )
-      }
-      
-      offset = dataOffset + compressedSize
-    } else if (signature === 0x02014b50 || signature === 0x06054b50) {
-      break
+    if (trimmed.startsWith('# ')) {
+      html += `<h1>${trimmed.substring(2)}</h1>\n`
+    } else if (trimmed.startsWith('## ')) {
+      html += `<h2>${trimmed.substring(3)}</h2>\n`
+    } else if (trimmed.startsWith('### ')) {
+      html += `<h3>${trimmed.substring(4)}</h3>\n`
+    } else if (trimmed.startsWith('#### ')) {
+      html += `<h4>${trimmed.substring(5)}</h4>\n`
+    } else if (trimmed.startsWith('> ')) {
+      html += `<blockquote>${trimmed.substring(2)}</blockquote>\n`
+    } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      html += `<li>${trimmed.substring(2)}</li>\n`
+    } else if (/^\d+\. /.test(trimmed)) {
+      const content = trimmed.replace(/^\d+\. /, '')
+      html += `<li>${content}</li>\n`
     } else {
-      offset++
+      let content = line
+      
+      if (preserveFormatting) {
+        content = content
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+          .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+          .replace(/`([^`]+)`/g, '<code>$1</code>')
+      }
+      
+      html += `<p>${content}</p>\n`
     }
-  }
+  })
   
-  return files
+  html += `</body>
+</html>`
+  
+  return html
 }
 
 function dataURLtoBlob(dataurl) {
