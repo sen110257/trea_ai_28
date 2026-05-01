@@ -95,8 +95,8 @@ const categoryTypes = {
     formats: ['MP3', 'WAV', 'FLAC', 'AAC', 'OGG', 'M4A']
   },
   document: {
-    accept: '.pdf,.docx,.doc,.txt,.md,.markdown,.html,.htm',
-    formats: ['PDF', 'DOCX', 'TXT', 'Markdown', 'HTML']
+    accept: '.txt,.md,.markdown,.html,.htm',
+    formats: ['TXT', 'Markdown', 'HTML']
   }
 }
 

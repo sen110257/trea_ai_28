@@ -240,6 +240,9 @@ const startConversion = async () => {
       }
     )
     
+    let successCount = 0
+    let firstError = null
+    
     results.forEach(result => {
       if (result.success) {
         converterStore.addConvertedFile({
@@ -258,10 +261,24 @@ const startConversion = async () => {
           timestamp: Date.now(),
           fileSize: result.blob.size
         })
+        
+        successCount++
+      } else {
+        if (!firstError) {
+          firstError = result.error || '转换失败'
+        }
       }
     })
     
-    showToast('转换完成！', 'success')
+    if (successCount > 0) {
+      if (successCount === results.length) {
+        showToast(`转换完成！成功转换 ${successCount} 个文件`, 'success')
+      } else {
+        showToast(`部分完成：成功 ${successCount}/${results.length} 个文件`, 'warning')
+      }
+    } else {
+      showToast(firstError || '转换失败，请检查文件格式是否支持', 'error')
+    }
   } catch (error) {
     console.error('Conversion error:', error)
     showToast('转换失败：' + error.message, 'error')
