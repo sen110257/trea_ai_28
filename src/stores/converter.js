@@ -34,25 +34,33 @@ export const useConverterStore = defineStore('converter', () => {
       id: 'image',
       name: '图片格式',
       icon: '🖼️',
-      formats: ['JPG', 'PNG', 'WebP', 'GIF', 'AVIF', 'BMP', 'ICO']
-    },
-    {
-      id: 'video',
-      name: '视频格式',
-      icon: '🎬',
-      formats: ['MP4', 'MOV', 'AVI', 'MKV', 'FLV', 'WMV', 'WebM']
+      description: 'Canvas 原生支持，稳定可靠',
+      formats: ['JPG', 'PNG', 'WebP', 'GIF', 'BMP', 'ICO'],
+      note: 'AVIF 格式取决于浏览器支持'
     },
     {
       id: 'audio',
       name: '音频格式',
-      icon: '🎵',
-      formats: ['MP3', 'WAV', 'FLAC', 'AAC', 'OGG', 'M4A']
+      icon: '�',
+      description: 'Web Audio API 解码',
+      formats: ['WAV'],
+      note: '支持大多数音频格式输入，输出为 WAV 格式'
     },
     {
       id: 'document',
       name: '文档格式',
       icon: '📄',
-      formats: ['PDF', 'DOCX', 'TXT', 'Markdown', 'HTML']
+      description: '纯文本格式互转',
+      formats: ['TXT', 'Markdown', 'HTML'],
+      note: 'PDF 和 DOCX 需要专门的解析库'
+    },
+    {
+      id: 'video',
+      name: '视频处理',
+      icon: '🎬',
+      description: '功能受限',
+      formats: ['WebM', 'MP4'],
+      note: '前端无法真正转码视频，仅支持简单格式包装或提取音频/帧'
     }
   ])
   
